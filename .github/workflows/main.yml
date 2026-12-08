@@ -36,33 +36,27 @@ jobs:
           S_ALIAS: ${{ secrets.KEY_ALIAS }}
           S_KEYPASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          PASS="${S_PASS:-cjDkT23O6W17H7qQKAEH}"
-          ALIAS="${S_ALIAS:-tvhome}"
-          KPASS="${S_KEYPASS:-$PASS}"
+          # The signing key lives only in the GitHub secrets: nothing is stored in the repository.
+          for v in KEYSTORE_BASE64 S_PASS S_ALIAS S_KEYPASS; do
+            if [ -z "${!v}" ]; then
+              echo "::error::GitHub secret for $v is missing (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD): see KEYSTORE_SETUP.md"
+              exit 1
+            fi
+          done
           KS="$RUNNER_TEMP/release.keystore"
           CLEAN=$(printf '%s' "$KEYSTORE_BASE64" | tr '_-' '/+' | tr -cd 'A-Za-z0-9+/=')
-          echo "KEYSTORE_BASE64 length after cleaning: ${#CLEAN} (a full value is about 3512 characters)"
-          USE_FILE=1
-          if [ "${#CLEAN}" -ge 1000 ] && printf '%s' "$CLEAN" | base64 -d > "$KS" 2>/dev/null \
-             && keytool -list -keystore "$KS" -storetype PKCS12 -storepass "$PASS" >/dev/null 2>&1; then
-            echo "Using the key from the KEYSTORE_BASE64 secret"
-            USE_FILE=0
-          else
-            echo "::warning::KEYSTORE_BASE64 secret is missing, short or invalid: using the key file tvhome-release.p12 from the repo instead"
-          fi
-          if [ "$USE_FILE" = 1 ]; then
-            cp tvhome-launcher/tvhome-release.p12 "$KS"
-            PASS="cjDkT23O6W17H7qQKAEH"; ALIAS="tvhome"; KPASS="$PASS"
-          fi
-          keytool -list -v -keystore "$KS" -storetype PKCS12 -storepass "$PASS" \
+          printf '%s' "$CLEAN" | base64 -d > "$KS" 2>/dev/null \
+            || { echo "::error::KEYSTORE_BASE64 is not valid base64"; exit 1; }
+          keytool -list -v -keystore "$KS" -storetype PKCS12 -storepass "$S_PASS" \
             | grep -i "Alias name\|SHA1\|SHA-1" | tee -a "$GITHUB_STEP_SUMMARY" \
-            || { echo "::error::The keystore could not be opened"; exit 1; }
+            || { echo "::error::The keystore could not be opened (wrong KEYSTORE_PASSWORD or not a PKCS12 file)"; exit 1; }
           {
             echo "KEYSTORE_PATH=$KS"
-            echo "KEYSTORE_PASSWORD=$PASS"
-            echo "KEY_ALIAS=$ALIAS"
-            echo "KEY_PASSWORD=$KPASS"
+            echo "KEYSTORE_PASSWORD=$S_PASS"
+            echo "KEY_ALIAS=$S_ALIAS"
+            echo "KEY_PASSWORD=$S_KEYPASS"
           } >> "$GITHUB_ENV"
+          echo "::add-mask::$S_PASS"
 
       - name: Unit tests (do not block the build)
         working-directory: tvhome-launcher
@@ -74,10 +68,12 @@ jobs:
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          CRICKET_API_KEY: ${{ secrets.CRICKET_API_KEY }}
         run: |
-          echo "GOOGLE_CLIENT_ID prefix: ${GOOGLE_CLIENT_ID:0:18} (len=${#GOOGLE_CLIENT_ID})"
+          echo "GOOGLE_CLIENT_ID set: $([ -n "$GOOGLE_CLIENT_ID" ] && echo yes || echo no)"
           echo "GOOGLE_CLIENT_SECRET set: $([ -n "$GOOGLE_CLIENT_SECRET" ] && echo yes || echo no)"
-          gradle :app:assembleRelease "-PGOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}" "-PGOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}" --no-daemon
+          echo "CRICKET_API_KEY set: $([ -n "$CRICKET_API_KEY" ] && echo yes || echo no)"
+          gradle :app:assembleRelease "-PGOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}" "-PGOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}" "-PCRICKET_API_KEY=${CRICKET_API_KEY}" --no-daemon
 
       - name: Show the APK's signing SHA-1 (read it in the log)
         continue-on-error: true
@@ -92,4 +88,3 @@ jobs:
         with:
           name: tvhome-launcher
           path: tvhome-launcher/app/build/outputs/apk/release/*.apk
-          
